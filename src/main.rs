@@ -28,6 +28,14 @@ struct JjInfo {
     removed: u64,              // Lines removed
 }
 
+struct GitInfo {
+    branch: String,
+    commit_short: String,      // Short commit hash (7 chars)
+    added: u64,
+    removed: u64,
+    dirty: bool,               // Uncommitted changes in working tree
+}
+
 // ANSI color codes - soft palette that won't fatigue eyes
 mod color {
     pub const RESET: &str = "\x1b[0m";
@@ -86,6 +94,92 @@ fn get_jj_info(project_dir: &str) -> Option<JjInfo> {
         added,
         removed,
     })
+}
+
+fn is_jj_repo(project_dir: &str) -> bool {
+    Path::new(project_dir).join(".jj").is_dir()
+}
+
+fn get_git_info(project_dir: &str) -> Option<GitInfo> {
+    // Get current branch name
+    let branch_output = Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(project_dir)
+        .output()
+        .ok()?;
+
+    if !branch_output.status.success() {
+        return None;
+    }
+
+    let branch = String::from_utf8_lossy(&branch_output.stdout)
+        .trim()
+        .to_string();
+
+    // Get short commit hash
+    let commit_output = Command::new("git")
+        .args(["rev-parse", "--short=7", "HEAD"])
+        .current_dir(project_dir)
+        .output()
+        .ok()?;
+
+    let commit_short = if commit_output.status.success() {
+        String::from_utf8_lossy(&commit_output.stdout)
+            .trim()
+            .to_string()
+    } else {
+        String::new()
+    };
+
+    // Check if working tree is dirty
+    let status_output = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(project_dir)
+        .output()
+        .ok()?;
+
+    let dirty = !String::from_utf8_lossy(&status_output.stdout)
+        .trim()
+        .is_empty();
+
+    // Get diff stats (staged + unstaged vs HEAD)
+    let diff_output = Command::new("git")
+        .args(["diff", "--shortstat", "HEAD"])
+        .current_dir(project_dir)
+        .output()
+        .ok()?;
+
+    let diff_str = String::from_utf8_lossy(&diff_output.stdout);
+    let (added, removed) = parse_git_diff_stats(&diff_str);
+
+    Some(GitInfo {
+        branch,
+        commit_short,
+        added,
+        removed,
+        dirty,
+    })
+}
+
+fn parse_git_diff_stats(s: &str) -> (u64, u64) {
+    // Parse: " 3 files changed, 10 insertions(+), 5 deletions(-)"
+    let mut added = 0u64;
+    let mut removed = 0u64;
+
+    for part in s.split(',') {
+        let part = part.trim();
+        if part.contains("insertion") {
+            if let Some(num) = part.split_whitespace().next() {
+                added = num.parse().unwrap_or(0);
+            }
+        } else if part.contains("deletion") {
+            if let Some(num) = part.split_whitespace().next() {
+                removed = num.parse().unwrap_or(0);
+            }
+        }
+    }
+
+    (added, removed)
 }
 
 fn model_color() -> &'static str {
@@ -149,53 +243,100 @@ fn main() {
         }
     };
 
-    let jj_part = get_jj_info(&status.workspace.project_dir)
-        .map(|jj| {
-            // Change ID: purple unique prefix + bold gray rest
-            let change_id = format!(
-                "{}{}{}{}{}{}",
-                color::CHANGE_UNIQUE, jj.change_id_prefix, color::RESET,
-                color::CHANGE_REST, jj.change_id_rest, color::RESET,
-            );
+    // Use jj if it's a jj repo, otherwise fall back to git
+    let vcs_part = if is_jj_repo(&status.workspace.project_dir) {
+        get_jj_info(&status.workspace.project_dir)
+            .map(|jj| {
+                // Change ID: purple unique prefix + bold gray rest
+                let change_id = format!(
+                    "{}{}{}{}{}{}",
+                    color::CHANGE_UNIQUE, jj.change_id_prefix, color::RESET,
+                    color::CHANGE_REST, jj.change_id_rest, color::RESET,
+                );
 
-            // Diff stats: +N green, -M red (only if > 0)
-            let mut stats = Vec::new();
-            if jj.added > 0 {
-                stats.push(format!("{}+{}{}", color::GREEN, jj.added, color::RESET));
-            }
-            if jj.removed > 0 {
-                stats.push(format!("{}-{}{}", color::RED, jj.removed, color::RESET));
-            }
-            let stats_str = if stats.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", stats.join(" "))
-            };
+                // Diff stats: +N green, -M red (only if > 0)
+                let mut stats = Vec::new();
+                if jj.added > 0 {
+                    stats.push(format!("{}+{}{}", color::GREEN, jj.added, color::RESET));
+                }
+                if jj.removed > 0 {
+                    stats.push(format!("{}-{}{}", color::RED, jj.removed, color::RESET));
+                }
+                let stats_str = if stats.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", stats.join(" "))
+                };
 
-            // Dirty indicator [!] if there are changes
-            let dirty = if jj.added > 0 || jj.removed > 0 {
-                format!(" {}[!]{}", color::RED, color::RESET)
-            } else {
-                String::new()
-            };
+                // Dirty indicator [!] if there are changes
+                let dirty = if jj.added > 0 || jj.removed > 0 {
+                    format!(" {}[!]{}", color::RED, color::RESET)
+                } else {
+                    String::new()
+                };
 
-            // Description (dimmed, truncated)
-            let desc = if jj.description.is_empty() {
-                String::new()
-            } else {
-                let truncated = truncate(&jj.description, 40);
-                format!(" {}{}{}", color::MUTED, truncated, color::RESET)
-            };
+                // Description (dimmed, truncated)
+                let desc = if jj.description.is_empty() {
+                    String::new()
+                } else {
+                    let truncated = truncate(&jj.description, 40);
+                    format!(" {}{}{}", color::MUTED, truncated, color::RESET)
+                };
 
-            format!("  {}{}{}{}", change_id, stats_str, dirty, desc)
-        })
-        .unwrap_or_default();
+                format!("  {}{}{}{}", change_id, stats_str, dirty, desc)
+            })
+            .unwrap_or_default()
+    } else {
+        // Git repo (not jj)
+        get_git_info(&status.workspace.project_dir)
+            .map(|git| {
+                // Branch: purple (like jj unique prefix)
+                let branch_part = format!(
+                    "{}{}{}",
+                    color::CHANGE_UNIQUE, git.branch, color::RESET,
+                );
+
+                // Commit hash: gray (like jj rest)
+                let commit_part = if git.commit_short.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " {}{}{}",
+                        color::CHANGE_REST, git.commit_short, color::RESET,
+                    )
+                };
+
+                // Diff stats: +N green, -M red (only if > 0)
+                let mut stats = Vec::new();
+                if git.added > 0 {
+                    stats.push(format!("{}+{}{}", color::GREEN, git.added, color::RESET));
+                }
+                if git.removed > 0 {
+                    stats.push(format!("{}-{}{}", color::RED, git.removed, color::RESET));
+                }
+                let stats_str = if stats.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", stats.join(" "))
+                };
+
+                // Dirty indicator [!] if there are uncommitted changes
+                let dirty = if git.dirty {
+                    format!(" {}[!]{}", color::RED, color::RESET)
+                } else {
+                    String::new()
+                };
+
+                format!("  {}{}{}{}", branch_part, commit_part, stats_str, dirty)
+            })
+            .unwrap_or_default()
+    };
 
     // Two-space gap between sections for visual breathing room
     println!(
         "{}{}{}  {}{}{}{}",
         model_col, model_name, color::RESET,
         color::PATH, path_part, color::RESET,
-        jj_part
+        vcs_part
     );
 }

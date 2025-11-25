@@ -268,16 +268,27 @@ fn main() {
                     format!(" {}", stats.join(" "))
                 };
 
+                let is_empty = jj.added == 0 && jj.removed == 0;
+
                 // Dirty indicator [!] if there are changes
-                let dirty = if jj.added > 0 || jj.removed > 0 {
+                let dirty = if !is_empty {
                     format!(" {}[!]{}", color::RED, color::RESET)
                 } else {
                     String::new()
                 };
 
-                // Description (dimmed, truncated)
-                let desc = if jj.description.is_empty() {
-                    String::new()
+                // Description or empty/no-description indicators (like jj)
+                let desc = if is_empty && jj.description.is_empty() {
+                    format!(" {}(empty) (no description set){}", color::GREEN, color::RESET)
+                } else if is_empty {
+                    let truncated = truncate(&jj.description, 40);
+                    format!(
+                        " {}(empty){} {}{}{}",
+                        color::GREEN, color::RESET,
+                        color::MUTED, truncated, color::RESET
+                    )
+                } else if jj.description.is_empty() {
+                    format!(" {}(no description set){}", color::GREEN, color::RESET)
                 } else {
                     let truncated = truncate(&jj.description, 40);
                     format!(" {}{}{}", color::MUTED, truncated, color::RESET)

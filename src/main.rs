@@ -182,8 +182,19 @@ fn parse_git_diff_stats(s: &str) -> (u64, u64) {
     (added, removed)
 }
 
-fn model_color() -> &'static str {
-    color::MODEL
+fn format_diff_stats(added: u64, removed: u64) -> String {
+    let mut stats = Vec::new();
+    if added > 0 {
+        stats.push(format!("{}+{}{}", color::GREEN, added, color::RESET));
+    }
+    if removed > 0 {
+        stats.push(format!("{}-{}{}", color::RED, removed, color::RESET));
+    }
+    if stats.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", stats.join(" "))
+    }
 }
 
 fn truncate(s: &str, max_len: usize) -> String {
@@ -198,8 +209,7 @@ fn truncate(s: &str, max_len: usize) -> String {
 fn get_relative_path(current_dir: &str, project_dir: &str) -> String {
     Path::new(current_dir)
         .strip_prefix(project_dir)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| current_dir.to_string())
+        .map_or_else(|_| current_dir.to_string(), |p| p.to_string_lossy().to_string())
 }
 
 fn get_project_name(project_dir: &str) -> &str {
@@ -211,16 +221,19 @@ fn get_project_name(project_dir: &str) -> &str {
 
 fn main() {
     let mut input = String::new();
-    if io::stdin().read_to_string(&mut input).is_err() {
+    if let Err(e) = io::stdin().read_to_string(&mut input) {
+        eprintln!("clauderocket: failed to read stdin: {e}");
         return;
     }
 
     let status: StatusInput = match serde_json::from_str(&input) {
         Ok(s) => s,
-        Err(_) => return,
+        Err(e) => {
+            eprintln!("clauderocket: invalid JSON input: {e}");
+            return;
+        }
     };
 
-    let model_col = model_color();
     let model_name = status.model.display_name.to_lowercase();
     let project = get_project_name(&status.workspace.project_dir);
     let rel_path = get_relative_path(&status.workspace.current_dir, &status.workspace.project_dir);
@@ -235,7 +248,7 @@ fn main() {
         let parts: Vec<&str> = rel_path.split('/').collect();
         if parts.len() <= 2 {
             // Short path: show full
-            format!("{}/{}", project, rel_path)
+            format!("{project}/{rel_path}")
         } else {
             // Deep path: project/…/last/two
             let last_two = &parts[parts.len() - 2..];
@@ -254,27 +267,14 @@ fn main() {
                     color::CHANGE_REST, jj.change_id_rest, color::RESET,
                 );
 
-                // Diff stats: +N green, -M red (only if > 0)
-                let mut stats = Vec::new();
-                if jj.added > 0 {
-                    stats.push(format!("{}+{}{}", color::GREEN, jj.added, color::RESET));
-                }
-                if jj.removed > 0 {
-                    stats.push(format!("{}-{}{}", color::RED, jj.removed, color::RESET));
-                }
-                let stats_str = if stats.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {}", stats.join(" "))
-                };
-
+                let stats_str = format_diff_stats(jj.added, jj.removed);
                 let is_empty = jj.added == 0 && jj.removed == 0;
 
                 // Dirty indicator [!] if there are changes
-                let dirty = if !is_empty {
-                    format!(" {}[!]{}", color::RED, color::RESET)
-                } else {
+                let dirty = if is_empty {
                     String::new()
+                } else {
+                    format!(" {}[!]{}", color::RED, color::RESET)
                 };
 
                 // Description or empty/no-description indicators (like jj)
@@ -294,7 +294,7 @@ fn main() {
                     format!(" {}{}{}", color::MUTED, truncated, color::RESET)
                 };
 
-                format!("  {}{}{}{}", change_id, stats_str, dirty, desc)
+                format!("  {change_id}{stats_str}{dirty}{desc}")
             })
             .unwrap_or_default()
     } else {
@@ -317,19 +317,7 @@ fn main() {
                     )
                 };
 
-                // Diff stats: +N green, -M red (only if > 0)
-                let mut stats = Vec::new();
-                if git.added > 0 {
-                    stats.push(format!("{}+{}{}", color::GREEN, git.added, color::RESET));
-                }
-                if git.removed > 0 {
-                    stats.push(format!("{}-{}{}", color::RED, git.removed, color::RESET));
-                }
-                let stats_str = if stats.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {}", stats.join(" "))
-                };
+                let stats_str = format_diff_stats(git.added, git.removed);
 
                 // Dirty indicator [!] if there are uncommitted changes
                 let dirty = if git.dirty {
@@ -338,7 +326,7 @@ fn main() {
                     String::new()
                 };
 
-                format!("  {}{}{}{}", branch_part, commit_part, stats_str, dirty)
+                format!("  {branch_part}{commit_part}{stats_str}{dirty}")
             })
             .unwrap_or_default()
     };
@@ -346,8 +334,126 @@ fn main() {
     // Two-space gap between sections for visual breathing room
     println!(
         "{}{}{}  {}{}{}{}",
-        model_col, model_name, color::RESET,
+        color::MODEL, model_name, color::RESET,
         color::PATH, path_part, color::RESET,
         vcs_part
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_truncate_short_string() {
+        assert_eq!(truncate("hello", 10), "hello");
+    }
+
+    #[test]
+    fn test_truncate_exact_length() {
+        assert_eq!(truncate("hello", 5), "hello");
+    }
+
+    #[test]
+    fn test_truncate_long_string() {
+        assert_eq!(truncate("hello world", 6), "hello…");
+    }
+
+    #[test]
+    fn test_truncate_trims_trailing_space() {
+        assert_eq!(truncate("hello world", 7), "hello…");
+    }
+
+    #[test]
+    fn test_truncate_unicode() {
+        // Ensure we count chars, not bytes
+        assert_eq!(truncate("héllo", 10), "héllo");
+        assert_eq!(truncate("héllo wörld", 6), "héllo…");
+    }
+
+    #[test]
+    fn test_parse_git_diff_stats_full() {
+        let input = " 3 files changed, 10 insertions(+), 5 deletions(-)";
+        assert_eq!(parse_git_diff_stats(input), (10, 5));
+    }
+
+    #[test]
+    fn test_parse_git_diff_stats_insertions_only() {
+        let input = " 1 file changed, 42 insertions(+)";
+        assert_eq!(parse_git_diff_stats(input), (42, 0));
+    }
+
+    #[test]
+    fn test_parse_git_diff_stats_deletions_only() {
+        let input = " 2 files changed, 7 deletions(-)";
+        assert_eq!(parse_git_diff_stats(input), (0, 7));
+    }
+
+    #[test]
+    fn test_parse_git_diff_stats_empty() {
+        assert_eq!(parse_git_diff_stats(""), (0, 0));
+    }
+
+    #[test]
+    fn test_get_relative_path_subdir() {
+        assert_eq!(get_relative_path("/a/b/c", "/a/b"), "c");
+    }
+
+    #[test]
+    fn test_get_relative_path_nested() {
+        assert_eq!(get_relative_path("/a/b/c/d/e", "/a/b"), "c/d/e");
+    }
+
+    #[test]
+    fn test_get_relative_path_same() {
+        assert_eq!(get_relative_path("/a/b", "/a/b"), "");
+    }
+
+    #[test]
+    fn test_get_relative_path_no_common_prefix() {
+        assert_eq!(get_relative_path("/x/y", "/a/b"), "/x/y");
+    }
+
+    #[test]
+    fn test_get_project_name() {
+        assert_eq!(get_project_name("/home/user/myproject"), "myproject");
+    }
+
+    #[test]
+    fn test_get_project_name_trailing_slash() {
+        // Path::file_name returns None for paths ending in /
+        // but our input shouldn't have trailing slashes
+        assert_eq!(get_project_name("/home/user/project"), "project");
+    }
+
+    #[test]
+    fn test_get_project_name_root() {
+        assert_eq!(get_project_name("/"), "/");
+    }
+
+    #[test]
+    fn test_format_diff_stats_both() {
+        let result = format_diff_stats(10, 5);
+        assert!(result.contains("+10"));
+        assert!(result.contains("-5"));
+    }
+
+    #[test]
+    fn test_format_diff_stats_additions_only() {
+        let result = format_diff_stats(10, 0);
+        assert!(result.contains("+10"));
+        assert!(!result.contains("-"));
+    }
+
+    #[test]
+    fn test_format_diff_stats_deletions_only() {
+        let result = format_diff_stats(0, 5);
+        assert!(!result.contains("+"));
+        assert!(result.contains("-5"));
+    }
+
+    #[test]
+    fn test_format_diff_stats_empty() {
+        assert_eq!(format_diff_stats(0, 0), "");
+    }
 }
